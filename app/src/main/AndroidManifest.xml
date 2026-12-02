@@ -2,9 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Permissões mínimas (Regra de Ouro) -->
+    <!-- Permissões mínimas (Regra de Ouro, CLAUDE.md seção 2) -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <!-- Declarada apenas para DETECTAR o "acesso limitado" do Android 14+ (seção 7) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Garante que nenhuma dependência injete acesso à internet no manifesto final -->
@@ -13,6 +15,7 @@
         tools:node="remove" />
 
     <application
+        android:name=".OpenDeleteApp"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="OpenDelete"
@@ -22,6 +25,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:screenOrientation="portrait">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

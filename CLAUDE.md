@@ -19,18 +19,17 @@ Ler as seções 2 e 10 antes de mexer em código.
 | Build | AGP 8.7.3, Gradle 8.11.1 (Wrapper), KSP 2.0.21-1.0.28, JDK 17 |
 | Persistência | Room 2.6.1 (KSP) + DataStore Preferences 1.1.1 |
 | Imagens | Coil 3.0.4 (`coil-compose` + `coil-video`), **sem** módulo de rede |
+| Ícones | `material-icons-core` (o `extended` foi removido para reduzir o APK) |
+| Navegação | `navigation-compose` 2.8.4 |
 | Arquitetura | MVVM, fluxo unidirecional (`StateFlow`), Coroutines |
 | Background | WorkManager 2.9.1 (lembrete semanal local) |
 | Pacote | `com.opendelete.app` (`applicationId` próprio, não conflita com o OpenRuler) |
-
-As versões são as mesmas do OpenRuler (AGP, Kotlin, Compose BOM), que já compilou no
-GitHub Actions. Room, KSP, Coil, DataStore e WorkManager são validados na Etapa 0.
 
 ---
 
 ## 2. Regra de Ouro — integridade dos arquivos (invariantes)
 
-Qualquer PR que viole um item abaixo deve ser rejeitado.
+Qualquer alteração que viole um item abaixo deve ser rejeitada.
 
 1. **Manter nunca escreve no arquivo.** "Manter" grava apenas uma linha no Room
    (`status = KEPT`). Nenhuma chamada a `ContentResolver.update/insert/delete`,
@@ -38,60 +37,59 @@ Qualquer PR que viole um item abaixo deve ser rejeitado.
 2. **Apagar é só um estado.** O swipe para a esquerda grava `QUEUED_FOR_DELETE` no Room.
    Nada é removido do aparelho nesse momento.
 3. **Exclusão efetiva só por `MediaStore.createTrashRequest(contentResolver, uris, true)`**,
-   disparada pelo usuário na tela de Revisão do Lote. Proibido: `File.delete()`,
-   `ContentResolver.delete()`, `createDeleteRequest()`.
+   em `data/media/MediaSource.kt` (`TrashRequester`), disparada pelo usuário na tela de
+   Revisão do Lote. Proibido: `File.delete()`, `ContentResolver.delete()`, `createDeleteRequest()`.
 4. **Só URIs vindas da MediaStore e da whitelist.** A lista enviada ao `createTrashRequest`
-   é montada a partir de IDs `QUEUED_FOR_DELETE` que **ainda existem** na MediaStore
-   **e** pertencem a um bucket permitido no momento do envio (revalidação na hora).
-5. **Whitelist explícita de pastas.** Só são listadas mídias de buckets marcados pelo usuário.
-   Excluídos sempre: pastas com qualquer segmento de `RELATIVE_PATH` iniciado por `.`,
-   arquivos com `IS_PENDING = 1`, nomes iniciados por `.` e MIME fora de `image/*` / `video/*`.
-6. **Sem rede.** Nenhuma permissão `INTERNET`. O manifesto remove explicitamente qualquer
-   `INTERNET` injetada por dependência (`tools:node="remove"`), e o CI falha se o APK final
-   declarar `INTERNET` (passo "Verify APK permissions").
-7. **Permissões declaradas:** `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `POST_NOTIFICATIONS`.
-   Permissões adicionadas automaticamente pelo WorkManager (ex.: `WAKE_LOCK`,
-   `RECEIVE_BOOT_COMPLETED`) não dão acesso a rede; conferir a lista impressa no CI.
-8. **Sem backup de dados do app** (`allowBackup="false"`): o histórico é local ao aparelho.
+   é montada por `ReviewRepository.prepareTrashBatch`: IDs `QUEUED_FOR_DELETE` que **ainda existem**
+   na MediaStore **e** pertencem a uma pasta permitida no momento do envio.
+5. **Whitelist explícita de pastas por `BUCKET_ID`.** Excluídos sempre: pastas com qualquer
+   segmento de `RELATIVE_PATH` iniciado por `.`, nomes iniciados por `.`, `IS_PENDING = 1`
+   e MIME fora de `image/*` / `video/*` (`QueueLogic.isEligible`).
+6. **Sem rede.** Nenhuma permissão `INTERNET` (removida no manifesto com `tools:node="remove"`).
+   O CI falha se o APK final declarar `INTERNET` (passo "Verify APK permissions").
+7. **Permissões declaradas:** `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `POST_NOTIFICATIONS` e
+   `READ_MEDIA_VISUAL_USER_SELECTED` (só para detectar o acesso limitado, seção 7).
+   O WorkManager adiciona permissões próprias ao manifesto final (por exemplo `WAKE_LOCK`,
+   `RECEIVE_BOOT_COMPLETED`, `ACCESS_NETWORK_STATE`); nenhuma dá acesso à internet.
+   A lista real é impressa no log do CI.
+8. **Sem backup de dados do app** (`allowBackup="false"`).
 
 ---
 
 ## 3. Arquitetura
 
 ```
-ui (Compose)  ──eventos──▶  ViewModel  ──chama──▶  Repository  ──▶  Room / DataStore / MediaStore
+ui (Compose)  ──eventos──▶  ViewModel  ──chama──▶  ReviewRepository  ──▶  ReviewStore (Room) / MediaSource / SettingsStore
      ▲                         │
      └──── StateFlow<UiState> ◀┘
 ```
 
-Camadas e pacotes:
-
 ```
 com.opendelete.app
-├── OpenDeleteApp.kt            # Application: ImageLoader do Coil, canal de notificação
-├── MainActivity.kt             # host de navegação, launcher de permissão e de IntentSender
-├── di/AppContainer.kt          # injeção manual (sem Hilt: menos dependências e build mais rápido)
-├── domain/                     # Kotlin puro, 100% testável na JVM
-│   ├── model/                  # MediaItem, ReviewStatus, Bucket, SortOrder, UndoAction, CycleStats
-│   ├── QueueLogic.kt           # filtragem, ordenação, reconciliação (funções puras)
-│   └── UndoStack.kt            # pilha limitada (30)
+├── OpenDeleteApp.kt              # Application: ImageLoader do Coil, canal de notificação
+├── MainActivity.kt               # edge-to-edge, AppRoot
+├── di/AppContainer.kt            # injeção manual (sem Hilt)
+├── domain/                       # Kotlin puro, testável na JVM
+│   ├── model/Models.kt           # MediaItem, Bucket, AppSettings, ReviewStatus, UndoAction, SortOrder, CycleStats
+│   ├── QueueLogic.kt             # filtragem, ordenação, reconciliação, candidatos à Lixeira, UNDO_LIMIT
+│   └── ReminderMath.kt           # atraso até o próximo lembrete
 ├── data/
-│   ├── media/MediaStoreSource.kt   # interface + impl (consulta buckets e mídias)
-│   ├── db/                     # AppDatabase, ReviewedMediaEntity, UndoEntity, DAOs
-│   ├── prefs/SettingsStore.kt  # DataStore
-│   └── ReviewRepository.kt     # orquestra fila, ações, undo, lote, reconciliação
+│   ├── media/MediaSource.kt      # interface + MediaStoreSource + MediaUris + TrashRequester
+│   ├── db/                       # Entities, Daos, AppDatabase
+│   ├── prefs/SettingsStore.kt    # DataStore
+│   ├── ReviewStore.kt            # interface + RoomReviewStore
+│   └── ReviewRepository.kt       # fila, ações, undo, reconciliação, lote
 ├── ui/
-│   ├── theme/                  # cores AMOLED, tipografia
-│   ├── onboarding/             # permissão + seleção de pastas
-│   ├── deck/                   # tela de swipe, SwipeCard, ZoomableImage
-│   ├── review/                 # grade da fila de exclusão
-│   ├── done/                   # "Galeria 100% em dia"
-│   └── settings/
-└── work/WeeklyCheckWorker.kt   # contagem de novos itens + notificação
+│   ├── AppRoot.kt                # NavHost: onboarding, deck, review, settings
+│   ├── MediaPermissions.kt, Format.kt, ImageRequests.kt
+│   ├── theme/Theme.kt
+│   ├── config/                   # ConfigViewModel e componentes (pastas, opções) compartilhados
+│   ├── onboarding/OnboardingScreen.kt
+│   ├── deck/                     # DeckViewModel, DeckScreen (inclui tela de conclusão), SwipeCard
+│   ├── review/                   # ReviewViewModel, ReviewScreen
+│   └── settings/SettingsScreen.kt
+└── work/                         # WeeklyCheckWorker, ReminderScheduler, Notifications
 ```
-
-`MediaStoreSource` é uma interface para que o `ReviewRepository` seja testado com uma
-implementação falsa em memória.
 
 ---
 
@@ -102,185 +100,150 @@ implementação falsa em memória.
 | Coluna | Tipo | Observação |
 |---|---|---|
 | `mediaStoreId` | `Long` PK | `MediaStore._ID` |
-| `bucketId` | `String` | identificador estável da pasta |
-| `bucketName` | `String` | `BUCKET_DISPLAY_NAME`, para exibição |
-| `dateAdded` | `Long` | segundos (MediaStore) |
+| `bucketId` | `String` | pasta (estável) |
+| `bucketName` | `String` | `BUCKET_DISPLAY_NAME` |
+| `dateAdded` | `Long` | segundos |
 | `sizeBytes` | `Long` | |
-| `mimeType` | `String` | distingue foto/vídeo na revisão |
+| `mimeType` | `String` | escolhe URI de imagem ou vídeo |
 | `status` | `String` | `KEPT`, `QUEUED_FOR_DELETE`, `TRASHED` |
 | `reviewedAt` | `Long` | epoch ms |
 
-`UNREVIEWED` **não é gravado**: é a ausência de linha. Desfazer = apagar a linha.
+`UNREVIEWED` não é gravado: é a ausência de linha. Desfazer = apagar a linha.
 
 ### `UndoEntity` (tabela `undo_stack`)
 
 `seq` (PK autoincremento), `mediaStoreId`, `action` (`KEEP` | `QUEUE_DELETE`), `createdAt`.
-Mantém no máximo 30 linhas (as mais antigas são podadas a cada inserção). Persiste entre
-aberturas do app. Ações de lote enviadas à Lixeira **não** entram na pilha (recuperação
-dessas é pela Lixeira do sistema).
+Máximo de 30 linhas (poda a cada inserção). Persiste entre aberturas. Itens enviados à Lixeira
+saem da pilha (recuperação é pela Lixeira do sistema).
 
 ### DataStore (`settings`)
 
-`selectedBucketIds: Set<String>`, `includeVideos: Boolean`, `sortOrder: OLDEST_FIRST|NEWEST_FIRST`,
-`onboardingDone: Boolean`, `reminderEnabled`, `reminderDayOfWeek`, `reminderHour`,
-`reminderMinute`, `cycleStartedAt: Long`.
+`selected_bucket_ids`, `include_videos`, `sort_order`, `onboarding_done`, `reminder_enabled`,
+`reminder_day` (1 = segunda … 7 = domingo), `reminder_hour`, `reminder_minute`, `cycle_started_at`.
 
 ---
 
 ## 5. Algoritmos centrais
 
 ### 5.1 Montagem da fila (retomada automática)
-1. Consultar a MediaStore (`MediaStore.Files`, volume externo) com:
-   `MEDIA_TYPE` imagem (+ vídeo se habilitado), `BUCKET_ID IN (whitelist)`, `IS_PENDING = 0`.
-   Projeção mínima: `_ID, BUCKET_ID, BUCKET_DISPLAY_NAME, DATE_ADDED, SIZE, MIME_TYPE,
-   RELATIVE_PATH, DISPLAY_NAME, WIDTH, HEIGHT, DURATION`.
-2. Descartar itens com pasta oculta ou nome oculto (regra 2.5).
-3. Remover todos os IDs presentes no Room (qualquer status).
-4. Ordenar por `DATE_ADDED` (desempate por `_ID`) conforme `sortOrder`.
-
-Fotos novas tiradas entre aberturas entram naturalmente, pois não estão no Room.
-Itens enviados à Lixeira somem da consulta padrão (a MediaStore oculta `IS_TRASHED = 1`).
+1. Consulta `MediaStore.Files` (volume externo) nas pastas da whitelist, `IS_PENDING = 0`,
+   imagens (+ vídeos se habilitado).
+2. `QueueLogic.buildQueue`: descarta ocultos e todos os IDs presentes no Room (qualquer status),
+   ordena por `DATE_ADDED` com desempate por `_ID`.
+3. O Deck recarrega a cada `ON_START` (volta ao app) e quando mudam pastas, vídeos ou ordem.
 
 ### 5.2 Ações
-- `keep(item)` → upsert `KEPT` + push undo.
-- `queueDelete(item)` → upsert `QUEUED_FOR_DELETE` + push undo.
-- `undo()` → pop; apaga a linha do Room; o item volta ao **topo** da fila da tela.
-- Na Revisão: tocar alterna `QUEUED_FOR_DELETE` ↔ `KEPT` (resgatar / devolver à fila).
+- `keep` / `queueDelete` → upsert + push na pilha (transação).
+- `undo` → pop; apaga a linha; o item volta ao topo da fila na tela.
+- As gravações do Deck são serializadas por `Mutex`: o desfazer nunca roda antes da ação.
+- Revisão: tocar alterna `QUEUED_FOR_DELETE` ↔ `KEPT`.
 
-### 5.3 Reconciliação (ao abrir o app e antes de enviar o lote)
-IDs `QUEUED_FOR_DELETE` que não existem mais na MediaStore são removidos do Room
-silenciosamente (e da pilha de undo). Linhas `KEPT` e `TRASHED` não são tocadas.
+### 5.3 Reconciliação
+Ao abrir o Deck, ao abrir a Revisão e antes de montar o lote: IDs `QUEUED_FOR_DELETE` ausentes
+da MediaStore saem do Room e da pilha. `KEPT` e `TRASHED` não são tocados.
 
 ### 5.4 Envio do lote à Lixeira
-1. Reconciliar (5.3) e revalidar whitelist (2.4).
-2. Montar URIs com `ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id)`
-   (imagens e vídeos no mesmo pedido).
-3. `createTrashRequest(...)` → `PendingIntent` lançado via
-   `ActivityResultContracts.StartIntentSenderForResult`.
-4. `RESULT_OK` → marcar todos como `TRASHED` (com `reviewedAt` atual) e limpar a pilha de undo
-   desses IDs. Cancelado → nada muda.
+1. `prepareTrashBatch` (reconcilia e revalida whitelist e existência).
+2. `TrashRequester.create` → `PendingIntent` lançado com `StartIntentSenderForResult`.
+3. `RESULT_OK` → `confirmTrashed` (status `TRASHED`, limpa a pilha desses IDs).
+   Cancelado → nada muda.
 
-Sobre "ao encerrar a sessão": o Android não permite abrir a confirmação do sistema enquanto
-o app fecha. Por isso, ao sair do Deck com fila > 0, aparece uma folha
-"Enviar X itens para a Lixeira agora?"; e, ao reabrir, um banner lembra do lote pendente.
+"Ao encerrar a sessão": o Android não permite abrir a confirmação enquanto o app fecha.
+Ao voltar (back) no Deck com fila > 0, aparece "Enviar X itens para a Lixeira agora?"; ao reabrir
+o app, um banner lembra do lote pendente.
 
 ### 5.5 Ciclo e estatísticas
-`cycleStartedAt` marca o início do ciclo. "Espaço liberado" = soma de `sizeBytes` com
-`status = TRASHED` e `reviewedAt >= cycleStartedAt`. Ao concluir (fila = 0 e lote vazio),
-a tela de conclusão mostra o resumo e, ao tocar em "Continuar", inicia novo ciclo.
+`cycle_started_at` é gravado ao concluir o onboarding. Estatísticas: revisados
+(`reviewedAt >= início`), enviados à Lixeira e espaço liberado (soma de `sizeBytes` `TRASHED`).
+"Zerar estatísticas do ciclo" na tela de conclusão reinicia a contagem.
 
 ---
 
 ## 6. UI e desempenho (120 Hz)
 
-- **Swipe:** `pointerInput` próprio com `Animatable` para `offsetX`; leitura do offset
-  apenas dentro de `graphicsLayer { }` (sem recomposição por quadro).
-  - Limiar: 22% da largura **ou** velocidade de fling > 1.200 dp/s.
-  - Ao cruzar o limiar: um háptico leve (`CLOCK_TICK`), uma vez por gesto.
-  - Saída do card: `tween(110 ms)`, sem mola. Retorno ao centro (abaixo do limiar):
-    `tween(90 ms)`.
-  - Overlay vermelho/verde com alfa proporcional ao deslocamento (máx. 0,35).
-- **Zoom:** com 2 dedos o gesto vira zoom/pan (escala 1×–5×); com escala > 1, o swipe lateral
-  fica desativado. Toque duplo alterna 1× ↔ 2,5×. Soltar com escala ≈ 1 volta ao modo swipe.
-- **Decodificação:** `ImageRequest.size(larguraTela, alturaTela)` com `Precision.INEXACT`;
-  nunca resolução original. Bitmaps de hardware ativados (menos heap Java).
-- **Pre-fetch:** a cada mudança do item atual, enfileirar as **próximas 4** requisições com o
-  mesmo tamanho e a mesma `memoryCacheKey` usada pelo card, para acertar o cache de memória.
-- **Cache:** um único `ImageLoader` no `Application`, cache de memória em 25% do heap,
-  sem cache de disco (conteúdo é local) e sem fetcher de rede.
-- **Vídeos:** o card mostra o primeiro quadro (`coil-video`) e um selo de duração; sem
-  reprodução (fora do escopo).
-- **Grade de Revisão:** `LazyVerticalGrid` 3 colunas, `key = mediaStoreId`, miniaturas
-  decodificadas em ~256 px.
-- Botões do rodapé: [Apagar] [Desfazer] [Manter], alvos ≥ 64 dp, ao alcance do polegar.
-- Edge-to-edge: topo e rodapé respeitam `WindowInsets.statusBars` / `navigationBars`.
+- **Swipe** (`SwipeCard.kt`): um único `awaitEachGesture`; offset em `Animatable`, lido só em
+  `graphicsLayer`/`drawWithContent` (sem recomposição por quadro).
+  Limiar 22% da largura ou fling > 1.200 dp/s; háptico `CLOCK_TICK` ao cruzar o limiar;
+  saída `tween(110 ms, linear)`; retorno `tween(90 ms)`; overlay com alfa máximo 0,35.
+- **Zoom:** 2 dedos = zoom/pan (1×–5×); com zoom ativo o swipe é desativado; toque duplo
+  alterna 1× ↔ 2,5×. Acima de 1,5× carrega uma camada de 2× a resolução da tela
+  (`ImageRequests.zoom`), sem nunca decodificar o original.
+- **Decodificação:** `ImageRequests.deck` com `size(largura, altura da tela)` e `Precision.INEXACT`.
+- **Pre-fetch:** próximas 4 com o mesmo pedido do card (mesma chave do cache de memória).
+  O próximo item é desenhado por baixo do atual.
+- **ImageLoader único:** cache de memória 25% do heap, sem cache de disco, sem rede.
+- **Vídeos:** primeiro quadro (`coil-video`) + selo de duração; sem reprodução.
+- **Revisão:** `LazyVerticalGrid` 3 colunas, miniaturas de 256 px.
 
 ---
 
 ## 7. Permissões e acesso parcial
 
-- Android 14+ oferece "Permitir acesso limitado" (seleção de fotos). Nesse caso só
-  `READ_MEDIA_VISUAL_USER_SELECTED` é concedida. O app **exige acesso total** para listar
-  pastas: detecta o acesso parcial e mostra como liberar o acesso total nas configurações.
-- `POST_NOTIFICATIONS` só é pedida ao ativar o lembrete semanal.
+- Pede `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO` e (Android 14+) `READ_MEDIA_VISUAL_USER_SELECTED`.
+- Acesso total = `READ_MEDIA_IMAGES` concedida. Acesso limitado é detectado e a tela orienta a
+  liberar o acesso total nas configurações do app.
+- `POST_NOTIFICATIONS` só é pedida ao ativar o lembrete.
 
 ---
 
-## 8. Lembrete semanal (WorkManager)
+## 8. Lembrete semanal
 
-- `PeriodicWorkRequest` de 7 dias, `initialDelay` calculado até o próximo dia/hora escolhido,
-  `ExistingPeriodicWorkPolicy.UPDATE` ao mudar o horário. Sem restrição de rede.
-- O worker consulta a MediaStore com a whitelist atual, conta itens não revisados e só notifica
-  se a contagem for > 0. Toque na notificação abre o Deck.
-- O horário real pode variar alguns minutos (Doze/otimização de bateria da Samsung); o WorkManager
-  não garante hora exata.
+`PeriodicWorkRequest` de 7 dias, `initialDelay` por `ReminderMath`, política
+`CANCEL_AND_REENQUEUE`. O worker conta itens não revisados nas pastas selecionadas e só notifica
+se houver algum. "Verificar agora" (Configurações) roda a mesma verificação imediatamente.
+O horário pode atrasar alguns minutos (Doze / otimização de bateria).
 
 ---
 
-## 9. Testes
+## 9. Testes (JVM, rodam no CI antes do build)
 
-Testes JVM (`app/src/test`), executados no CI antes do build (falha de teste = sem APK):
+- `QueueLogicTest`: ocultos, whitelist, pendentes, MIME, revisados, ordenação, ausentes, candidatos.
+- `ReviewRepositoryTest` (fakes em memória): retomada com fotos novas, Manter sem tocar na mídia,
+  desfazer Apagar/Manter, limite 30, reconciliação, revalidação do lote, `TRASHED` só após
+  confirmação, alternância na revisão, reset só de `KEPT`, estatísticas.
+- `ReminderMathTest`: mesmo dia, horário passado, horário exato, outro dia.
 
-- `QueueLogic`: filtragem de IDs revisados, pastas/nomes ocultos, `IS_PENDING`, MIME, ordenação.
-- `UndoStack`: limite de 30, ordem LIFO, desfazer keep e delete.
-- `ReviewRepository` com `FakeMediaStoreSource` e DAOs falsos em memória:
-  retomada após "reabrir", reconciliação, alternância na revisão, montagem do lote
-  (revalidação de whitelist e existência), marcação `TRASHED` só em `RESULT_OK`.
-- Cálculo do `initialDelay` do lembrete (dia/hora, virada de semana).
-
-Fora do CI (validação manual no S25 Ultra, por etapa): gestos, 120 Hz, memória com fotos de
-200 MP, confirmação da Lixeira.
+Limite: a poda da pilha no Room é SQL (`UndoDao.prune`); o teste valida o contrato no fake.
 
 ---
 
 ## 10. Build, assinatura e CI
 
-- Local: `./gradlew assembleDebug` (Windows: `.\gradlew.bat assembleDebug`) com JDK 17.
-  APK em `app/build/outputs/apk/debug/app-debug.apk`.
-- **Gradle Wrapper:** na primeira execução, o workflow gera `gradlew`, `gradlew.bat` e
-  `gradle-wrapper.jar` (8.11.1) e os commita (`[skip ci]`). Depois disso, `git pull` no PC.
-- **Assinatura estável:** `keystore/opendelete-debug.keystore.b64` (senha pública `android`)
-  é decodificada pelo `app/build.gradle.kts` e pelo workflow. Chave só para teste.
-  Diferente da chave do OpenRuler (apps independentes).
+- CI (`.github/workflows/build-apk.yml`): testes → `assembleDebug` → checagem de `INTERNET` →
+  release `latest-apk` (`OpenDelete-S25Ultra.apk`) e artefato. O APK **não** é commitado no repositório.
+- Gradle Wrapper versionado (gerado pelo CI na Etapa 0).
+- Assinatura estável: `keystore/opendelete-debug.keystore.b64` (senha pública `android`), só para teste.
 - `versionCode` = número da execução do workflow.
-- Saídas do CI: release `latest-apk` (`OpenDelete-S25Ultra.apk`), artefato e `dist/`.
-- Lição do OpenRuler: no Kotlin DSL do Gradle, usar `import java.util.Base64` no topo; o
-  nome qualificado `java.util...` dentro do script não resolve.
+- Kotlin DSL: usar `import java.util.Base64` no topo do `build.gradle.kts`.
+- Build local no Windows: o `gradlew.bat` falha se o caminho tiver `&` (ex.: pasta do OneDrive
+  "International Flavors & Fragrances Inc"). Alternativa sem mover a pasta:
+  `subst O: "<caminho da pasta>"` e rodar `O:\gradlew.bat assembleDebug` a partir de `O:\`.
 
 ---
 
-## 11. Plano de implementação
+## 11. Estado das etapas
 
-Cada etapa termina com push, CI verde, instalação no S25 Ultra e checklist de aceite.
-
-| Etapa | Entrega | Aceite |
+| Etapa | Entrega | Estado |
 |---|---|---|
-| **0. Toolchain** | Gradle, Wrapper via CI, assinatura, workflow, tela preta "Etapa 0" | CI verde; APK instala; CI não lista `INTERNET` |
-| **1. Domínio e dados** | Modelos, `QueueLogic`, `UndoStack`, Room, DataStore, `MediaStoreSource`, `ReviewRepository` + testes | Todos os testes JVM passam |
-| **2. Onboarding** | Permissão (incl. acesso parcial), lista de pastas com contagem, vídeos on/off, ordenação | Pastas e contagens batem com a Galeria |
-| **3. Deck** | Swipe 110 ms, overlays, háptico, botões, undo, pre-fetch, zoom, topo com metadados e pill da lixeira | Sem engasgo visível com fotos de 200 MP; fechar/reabrir retoma no item certo |
-| **4. Revisão e Lixeira** | Grade, resgatar/devolver, `createTrashRequest`, reconciliação, folha ao sair | Teste com fotos descartáveis: 1 confirmação; itens recuperáveis na lixeira |
-| **5. Conclusão e semanal** | Tela "100% em dia", estatísticas do ciclo, WorkManager, notificação | Notifica só com itens novos (testar com intervalo curto em debug) |
-| **6. Configurações e polimento** | Pastas, vídeos, ordem, lembrete, "Resetar mantidas" (apaga só `KEPT`), revisão de desempenho | Checklist completo da Regra de Ouro |
+| 0. Toolchain | Gradle, Wrapper, assinatura, CI | Concluída (CI verde) |
+| 1. Domínio e dados | Room, DataStore, MediaStore, fila, undo, reconciliação, testes | Código entregue |
+| 2. Onboarding | Permissão (incl. acesso limitado), pastas, vídeos, ordem | Código entregue |
+| 3. Deck | Swipe, botões, undo, pre-fetch, zoom, topo e pill da Lixeira | Código entregue |
+| 4. Revisão e Lixeira | Grade, resgate, `createTrashRequest`, aviso ao sair | Código entregue |
+| 5. Conclusão e semanal | Tela "100% em dia", estatísticas, WorkManager | Código entregue |
+| 6. Configurações | Pastas, vídeos, ordem, lembrete, reset de mantidas | Código entregue |
 
----
+Etapas 1–6 foram entregues num único pacote sem compilação local; a validação é o CI e o uso no aparelho.
 
 ## 12. Pontos a validar no aparelho
 
-- **Lixeira da Samsung Gallery:** `createTrashRequest` usa a lixeira da MediaStore (itens
-  expiram em cerca de 30 dias). Não está confirmado se esses itens aparecem na Lixeira do
-  app Galeria da Samsung. Validar na Etapa 4 com uma foto descartável antes do uso real.
-- **Limite de itens por pedido:** não há limite documentado conhecido; testar com lotes grandes
-  (ex.: 500+) na Etapa 4.
-- **Pastas com mesmo nome:** a whitelist usa `BUCKET_ID` (duas pastas "Camera" em locais
-  diferentes são distintas); a UI mostra nome + caminho relativo.
-
----
+- Se os itens enviados por `createTrashRequest` aparecem na Lixeira do app Galeria da Samsung
+  (testar com uma foto descartável antes do uso real).
+- Lotes grandes (500+ itens) num único pedido.
+- Fluidez do swipe e memória com fotos de 200 MP; atraso real do lembrete.
 
 ## 13. Convenções
 
-- Código e identificadores em inglês; textos da UI e comentários em português.
-- Sem bibliotecas além das listadas na seção 1 sem justificar aqui.
-- Toda mudança de fórmula/estado exige teste correspondente.
-- Ao retornar o projeto como bundle `.txt`, usar `===== FILE_START: <caminho> =====` /
-  `===== FILE_END: <caminho> =====` por arquivo, sem abreviar.
+- Identificadores em inglês; textos da UI e comentários em português.
+- Sem bibliotecas além da seção 1 sem justificar aqui.
+- Toda mudança de regra de fila/estado exige teste correspondente.

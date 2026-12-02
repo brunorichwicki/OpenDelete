@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -32,8 +32,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      # Gera o Gradle Wrapper (gradlew, gradlew.bat, gradle-wrapper.jar) na primeira execução
-      # e o commita no repositório. Depois disso, `git pull` no PC traz o wrapper pronto.
+      # Gera o Gradle Wrapper só se ele não existir no repositório.
       - name: Bootstrap Gradle Wrapper (only if missing)
         run: |
           if [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradlew ]; then
@@ -65,7 +64,7 @@ jobs:
           retention-days: 14
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon -PappVersionCode=${{ github.run_number }} -PappVersionName=0.${{ github.run_number }}
+        run: ./gradlew assembleDebug --no-daemon -PappVersionCode=${{ github.run_number }} -PappVersionName=1.0.${{ github.run_number }}
 
       # Regra de Ouro: falha o build se o APK final declarar INTERNET.
       - name: Verify APK permissions (no INTERNET)
@@ -97,17 +96,7 @@ jobs:
         with:
           tag_name: latest-apk
           name: OpenDelete APK (Galaxy S25 Ultra)
-          body: "Build #${{ github.run_number }} (versão 0.${{ github.run_number }}) - commit ${{ github.sha }}."
+          body: "Build #${{ github.run_number }} (versão 1.0.${{ github.run_number }}) - commit ${{ github.sha }}."
           files: OpenDelete-S25Ultra.apk
           draft: false
           prerelease: false
-
-      # Opcional: commita o APK em dist/ (aumenta o histórico do Git a cada build). Apague para desativar.
-      - name: Commit APK to repository (dist/)
-        run: |
-          mkdir -p dist
-          cp OpenDelete-S25Ultra.apk dist/OpenDelete-S25Ultra.apk
-          git add dist/OpenDelete-S25Ultra.apk
-          git commit -m "ci: atualiza APK (build #${{ github.run_number }}) [skip ci]" || exit 0
-          git pull --rebase origin ${{ github.ref_name }}
-          git push origin HEAD:${{ github.ref_name }}

@@ -10,5 +10,4 @@
 .cxx
 .kotlin
 *.apk
-!dist/*.apk
 /app/opendelete-debug.keystore

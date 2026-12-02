@@ -4,15 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Card de foto inclinado à esquerda (vermelho = apagar) -->
     <path
         android:fillColor="#EF4444"
         android:pathData="M30,40 L56,34 L62,66 L36,72 Z" />
-    <!-- Card de foto à direita (verde = manter) -->
     <path
         android:fillColor="#10B981"
         android:pathData="M52,34 L78,40 L72,72 L46,66 Z" />
-    <!-- Card central -->
     <path
         android:fillColor="#FFFFFF"
         android:pathData="M42,36 L66,36 L66,72 L42,72 Z" />

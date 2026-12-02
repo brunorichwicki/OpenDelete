@@ -9,7 +9,7 @@ plugins {
 
 // Versão injetada pelo GitHub Actions (-PappVersionCode / -PappVersionName).
 val appVersionCode: Int = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
-val appVersionName: String = (project.findProperty("appVersionName") as String?) ?: "0.0.1"
+val appVersionName: String = (project.findProperty("appVersionName") as String?) ?: "1.0.0"
 
 // Keystore de debug ESTÁVEL (mesma assinatura no PC e no GitHub Actions).
 val debugKeystoreFile = file("opendelete-debug.keystore")
@@ -88,7 +88,8 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    // Só o conjunto básico de ícones (o "extended" inflava o APK)
+    implementation("androidx.compose.material:material-icons-core")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
